@@ -17,6 +17,14 @@ const ALGORITHMS: { value: KeyAlgorithm; label: string }[] = [
   { value: "EcdsaP384", label: "ECDSA P-384" },
 ];
 
+const DEFAULT_FILENAMES: Record<KeyAlgorithm, string> = {
+  Ed25519: "id_ed25519",
+  Rsa4096: "id_rsa",
+  Rsa2048: "id_rsa",
+  EcdsaP256: "id_ecdsa",
+  EcdsaP384: "id_ecdsa",
+};
+
 export function KeyGeneratorDialog({ onClose, onCancel }: KeyGeneratorDialogProps) {
   const showToast = useStore((s) => s.showToast);
   const [algorithm, setAlgorithm] = useState<KeyAlgorithm>("Ed25519");
@@ -30,15 +38,9 @@ export function KeyGeneratorDialog({ onClose, onCancel }: KeyGeneratorDialogProp
   const [error, setError] = useState<string | null>(null);
 
   const handleAlgorithmChange = (alg: KeyAlgorithm) => {
+    // Follow the algorithm only while the suggested name is untouched.
+    if (filename === DEFAULT_FILENAMES[algorithm]) setFilename(DEFAULT_FILENAMES[alg]);
     setAlgorithm(alg);
-    const defaults: Record<KeyAlgorithm, string> = {
-      Ed25519: "id_ed25519",
-      Rsa4096: "id_rsa",
-      Rsa2048: "id_rsa",
-      EcdsaP256: "id_ecdsa",
-      EcdsaP384: "id_ecdsa",
-    };
-    setFilename(defaults[alg] ?? "id_key");
   };
 
   const handleGenerate = async (e: React.FormEvent) => {
@@ -47,7 +49,6 @@ export function KeyGeneratorDialog({ onClose, onCancel }: KeyGeneratorDialogProp
     setError(null);
     if (passphrase !== passphraseConfirm) {
       setError("Passphrases do not match");
-      showToast("Passphrases do not match", "error");
       return;
     }
 
@@ -64,7 +65,6 @@ export function KeyGeneratorDialog({ onClose, onCancel }: KeyGeneratorDialogProp
       onClose();
     } catch (e) {
       setError(`Failed to generate key: ${e}`);
-      showToast(`Failed to generate key: ${e}`, "error");
     } finally {
       setGenerating(false);
     }

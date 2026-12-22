@@ -1,6 +1,38 @@
 import { useCallback, useEffect, useState } from "react";
-import { getRuntimeInfo, type RuntimeInfo, getDetectedTerminal, setPreferredTerminal, type TerminalInfo } from "../../lib/tauri";
+import { getAppConfig, setTheme, type Theme, getRuntimeInfo, type RuntimeInfo, getDetectedTerminal, setPreferredTerminal, type TerminalInfo } from "../../lib/tauri";
 import { BackupPanel } from "../../components/common/BackupPanel";
+
+const THEMES: { value: Theme; label: string }[] = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+];
+
+function AppearanceSection() {
+  const [theme, setCurrent] = useState<Theme | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    getAppConfig().then(config => { if (active) setCurrent(config.theme); }).catch(e => { if (active) setError(String(e)); });
+    return () => { active = false; };
+  }, []);
+  async function select(value: Theme) {
+    if (saving) return;
+    setSaving(true);
+    try { await setTheme(value); setCurrent(value); setError(null); }
+    catch (e) { setError(String(e)); }
+    finally { setSaving(false); }
+  }
+  return <section aria-labelledby="appearance-heading" className="rounded-lg border bg-card p-4 space-y-3">
+    <h3 id="appearance-heading" className="text-base font-semibold">Appearance</h3>
+    <p className="text-sm text-muted-foreground">System follows the macOS light or dark setting.</p>
+    {error && <p role="alert" className="text-destructive break-words">{error}</p>}
+    <div className="flex flex-wrap gap-2" role="group" aria-label="Color theme">
+      {THEMES.map(({ value, label }) => <button key={value} disabled={saving} aria-pressed={theme === value} onClick={() => void select(value)} className={`btn ${theme === value ? "border-primary text-primary" : ""}`}>{label}</button>)}
+    </div>
+  </section>;
+}
 
 export function SettingsPage() {
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
@@ -40,6 +72,7 @@ export function SettingsPage() {
       </dl>}
       <button className="btn btn-compact" onClick={() => void refreshRuntime()}>Refresh environment</button>
     </section>
+    <AppearanceSection />
     <section aria-labelledby="terminal-heading" className="rounded-lg border bg-card p-4 space-y-3">
       <h3 id="terminal-heading" className="text-base font-semibold">Terminal</h3>
       <p className="text-sm text-muted-foreground">Used for connections from SSH Hosts, passphrase prompts and installing public keys on servers.</p>

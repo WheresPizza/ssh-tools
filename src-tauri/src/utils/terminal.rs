@@ -120,6 +120,12 @@ fn which_terminal(cmd: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Alacritty and kitty close with their command, hiding the error the user has to read.
+#[cfg(target_os = "macos")]
+fn pause_on_failure(command: &str) -> String {
+    format!("{command}\nresult=$?\n[ \"$result\" -eq 0 ] || {{\n  printf '\\nCommand exited with code %s. Press Return to close this window. ' \"$result\"\n  read -r _\n}}\nexit \"$result\"")
+}
+
 /// Build the command args to launch ssh in a given terminal
 pub fn build_launch_args(terminal_name: &str, ssh_command: &str) -> (String, Vec<String>) {
     #[cfg(target_os = "macos")]
@@ -128,6 +134,7 @@ pub fn build_launch_args(terminal_name: &str, ssh_command: &str) -> (String, Vec
             "iTerm2" => {
                 let script = format!(
                     r#"tell application "iTerm2"
+                        activate
                         create window with default profile
                         tell current session of current window
                             write text "{}"
@@ -163,7 +170,7 @@ pub fn build_launch_args(terminal_name: &str, ssh_command: &str) -> (String, Vec
                     "-e".to_string(),
                     "/bin/sh".to_string(),
                     "-c".to_string(),
-                    ssh_command.to_string(),
+                    pause_on_failure(ssh_command),
                 ],
             ),
             "kitty" => (
@@ -171,7 +178,7 @@ pub fn build_launch_args(terminal_name: &str, ssh_command: &str) -> (String, Vec
                 vec![
                     "/bin/sh".to_string(),
                     "-c".to_string(),
-                    ssh_command.to_string(),
+                    pause_on_failure(ssh_command),
                 ],
             ),
             _ => {
@@ -278,19 +285,32 @@ mod tests {
         fn alacritty_uses_sh_dash_c() {
             let (program, args) = build_launch_args("Alacritty", "ssh myserver");
             assert!(program.ends_with("/alacritty"));
-            assert!(args.contains(&"-e".to_string()));
-            assert!(args.contains(&"/bin/sh".to_string()));
-            assert!(args.contains(&"-c".to_string()));
-            assert!(args.contains(&"ssh myserver".to_string()));
+            assert_eq!(args[..3], ["-e", "/bin/sh", "-c"]);
+            assert!(args[3].starts_with("ssh myserver\n"));
         }
 
         #[test]
         fn kitty_uses_sh_dash_c() {
             let (program, args) = build_launch_args("kitty", "ssh myserver");
             assert!(program.ends_with("/kitty"));
-            assert!(args.contains(&"/bin/sh".to_string()));
-            assert!(args.contains(&"-c".to_string()));
-            assert!(args.contains(&"ssh myserver".to_string()));
+            assert_eq!(args[..2], ["/bin/sh", "-c"]);
+            assert!(args[2].starts_with("ssh myserver\n"));
+        }
+
+        #[test]
+        fn failure_pauses_and_success_closes_with_the_original_status() {
+            for (command, code, paused) in [("true", 0, false), ("sh -c 'exit 7'", 7, true)] {
+                let output = std::process::Command::new("/bin/sh")
+                    .args(["-c", &pause_on_failure(command)])
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(code));
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout).contains("Press Return"),
+                    paused
+                );
+            }
         }
 
         #[test]

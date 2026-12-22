@@ -164,7 +164,7 @@ export function SshConfigPage() {
       {error && <p role="alert" className="mb-4 text-destructive text-sm break-words">{error} <button className="btn btn-compact" onClick={() => setError(null)}>Dismiss error</button></p>}
       <button className="btn btn-compact mb-4" onClick={() => useStore.getState().setActiveTab("settings")}>File recovery in Settings</button>
       <p className="mb-4 text-xs text-muted-foreground">Git profile aliases are generated configuration and remain read-only here. <button className="underline text-primary" onClick={() => useStore.getState().setActiveTab("git-profiles")}>Manage Git Profiles</button></p>
-      {loading ? (
+      {loading && hosts.length === 0 ? (
         <div className="flex items-center justify-center py-16">
           <div className="text-muted-foreground text-sm">Loading...</div>
         </div>

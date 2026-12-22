@@ -102,6 +102,7 @@ fn local_workflow() {
             list_agent_enrollments,
             list_terminal_operations,
             dismiss_terminal_operation,
+            cancel_terminal_operation,
             list_git_profiles,
             save_git_profile,
             delete_git_profile,
@@ -288,6 +289,23 @@ fn local_workflow() {
         invoke("list_terminal_operations", json!({}))[0]["state"],
         "failed"
     );
+    invoke("dismiss_terminal_operation", json!({"id": pending["id"]}));
+    // Abandoning an operation whose terminal never ran releases the key and stops a late start.
+    let pending = invoke("add_key_to_agent", json!({"key_path":encrypted_path}));
+    let captured =
+        std::fs::read_to_string(std::env::var_os("SSH_GUI_CAPTURE_TERMINAL").unwrap()).unwrap();
+    assert!(call("remove_key_from_agent", json!({"key_path":encrypted_path})).is_err());
+    invoke("cancel_terminal_operation", json!({"id": pending["id"]}));
+    assert_eq!(
+        invoke("list_terminal_operations", json!({}))[0]["state"],
+        "cancelled"
+    );
+    let late = Command::new("/bin/sh")
+        .args(["-c", &captured])
+        .output()
+        .unwrap();
+    assert_eq!(late.status.code(), Some(70));
+    invoke("remove_key_from_agent", json!({"key_path":encrypted_path}));
     invoke("dismiss_terminal_operation", json!({"id": pending["id"]}));
     // Nested files are listed by relative path; private and public keys must agree.
     std::fs::create_dir(root.join("team")).unwrap();
@@ -884,6 +902,10 @@ fn local_workflow() {
         json!({"config":{"preferred_terminal":null,"theme":"system"}}),
     );
     assert_eq!(invoke("get_app_config", json!({}))["theme"], "system");
+    // The mock runtime has no native appearance; persistence is what this process can verify.
+    save_theme("dark".into()).unwrap();
+    assert_eq!(invoke("get_app_config", json!({}))["theme"], "dark");
+    assert!(save_theme("sepia".into()).is_err());
     invoke("launch_ssh_connection", json!({"host_alias":"root-host"}));
     let captured =
         std::fs::read_to_string(std::env::var_os("SSH_GUI_CAPTURE_TERMINAL").unwrap()).unwrap();

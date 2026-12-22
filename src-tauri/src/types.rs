@@ -73,6 +73,7 @@ pub struct TerminalInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub preferred_terminal: Option<String>,
     pub theme: String,

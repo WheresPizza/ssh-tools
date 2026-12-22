@@ -10,7 +10,7 @@ A compact desktop interface inspired by terminal tools: monospace typography, cl
 
 ## Color and hierarchy
 
-- Follow the system light/dark preference. Graphite surfaces in dark mode; neutral paper surfaces in light mode. Teal is the action/selection accent.
+- Follow the system light/dark preference unless the user chooses a theme in Settings. The choice sets the native appearance, so style only through `prefers-color-scheme`. Graphite surfaces in dark mode; neutral paper surfaces in light mode. Teal is the action/selection accent.
 - Use semantic tokens, not literal colors: `primary`, `muted-foreground`, `success`, `warning`, `destructive`. Status always includes words or an icon, never color alone.
 - One main action per task uses `btn btn-primary`; secondary actions use `btn`; destructive actions use `btn btn-danger`. Never make deletion the default focused action.
 - Borders separate surfaces. Avoid gradients, glow, decorative shadows and oversized empty-state illustrations. Card radius: 6px; controls: 4px.

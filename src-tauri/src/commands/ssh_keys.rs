@@ -125,11 +125,11 @@ pub(crate) fn parse_key_info(private_path: &Path) -> Result<SshKeyInfo> {
         None
     };
     let created_at = std::fs::metadata(private_path)?.modified().ok().map(|t| {
-        format_timestamp(
-            t.duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-        )
+        let secs = t
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        format_timestamp(secs.saturating_add_signed(local_offset(secs)))
     });
     Ok(SshKeyInfo {
         name: private_path
@@ -192,6 +192,24 @@ fn parse_fingerprint_line(line: &str) -> (String, String, Option<u32>, Option<St
     };
 
     (fingerprint, algorithm, bits, comment)
+}
+
+/// Seconds east of UTC at the given moment, so file times match Finder and `ls`.
+#[cfg(unix)]
+fn local_offset(secs: u64) -> i64 {
+    let time = secs as libc::time_t;
+    let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // localtime_r fills the whole struct on success and returns null on failure.
+    unsafe {
+        if libc::localtime_r(&time, local.as_mut_ptr()).is_null() {
+            return 0;
+        }
+        local.assume_init().tm_gmtoff as i64
+    }
+}
+#[cfg(not(unix))]
+fn local_offset(_secs: u64) -> i64 {
+    0
 }
 
 fn format_timestamp(secs: u64) -> String {
@@ -722,6 +740,20 @@ mod tests {
     fn format_timestamp_with_time() {
         let ts = 1_704_067_200 + 13 * 3600 + 30 * 60;
         assert_eq!(format_timestamp(ts), "2024-01-01 13:30");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_times_match_the_system_local_time() {
+        let secs: u64 = 1_704_067_200;
+        let system = Command::new("/bin/date")
+            .args(["-r", &secs.to_string(), "+%Y-%m-%d %H:%M"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            format_timestamp(secs.saturating_add_signed(local_offset(secs))),
+            String::from_utf8(system.stdout).unwrap().trim()
+        );
     }
 
     #[test]

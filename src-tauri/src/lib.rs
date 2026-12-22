@@ -69,8 +69,11 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // Load preferred terminal from persisted config
+            // Apply persisted preferences
             if let Ok(config) = get_app_config() {
+                if let Ok(theme) = parse_theme(&config.theme) {
+                    app.set_theme(theme);
+                }
                 if let Some(term) = config.preferred_terminal {
                     let mut pref = PREFERRED_TERMINAL.lock().unwrap();
                     *pref = Some(term);
@@ -123,7 +126,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // Hide to tray instead of quitting
-                window.hide().unwrap();
+                let _ = window.hide();
                 api.prevent_close();
             }
         })
@@ -142,6 +145,7 @@ pub fn run() {
             list_agent_enrollments,
             list_terminal_operations,
             dismiss_terminal_operation,
+            cancel_terminal_operation,
             inspect_key_import,
             import_ssh_key,
             restore_public_key,
@@ -182,6 +186,7 @@ pub fn run() {
             fix_permissions,
             get_app_config,
             save_app_config,
+            set_theme,
             get_ssh_dir_path,
         ])
         .build(tauri::generate_context!())

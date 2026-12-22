@@ -234,7 +234,7 @@ export function SshKeysPage() {
         <button onClick={() => { void loadKeys(); void loadAgentKeys(); void loadMetadata(); setDataRevision(n => n + 1); }} className="btn">Refresh</button>
       </div>
       <fieldset disabled={busy} className="min-w-0">
-      {keysLoading ? (
+      {keysLoading && keys.length === 0 ? (
         <div className="flex items-center justify-center py-16">
           <div className="text-muted-foreground text-sm">Loading...</div>
         </div>

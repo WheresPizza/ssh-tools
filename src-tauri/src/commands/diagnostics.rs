@@ -48,11 +48,19 @@ fn unsafe_evaluation(content: &str) -> bool {
             .unwrap_or(line.len());
         let first = &line[..split];
         let rest = line[split..].trim_start_matches(|c: char| c.is_whitespace() || c == '=');
-        let parts = shlex::split(rest).unwrap_or_default();
+        let scoped = first.eq_ignore_ascii_case("match") || first.eq_ignore_ascii_case("include");
+        // A line this parser cannot read is never assumed to be free of commands.
+        let Some(parts) = shlex::split(rest) else {
+            return scoped;
+        };
         if first.eq_ignore_ascii_case("match") {
-            return parts
-                .iter()
-                .any(|p| p.eq_ignore_ascii_case("exec") || p.eq_ignore_ascii_case("!exec"));
+            return parts.iter().any(|p| {
+                let name = p.trim_start_matches('!');
+                name.split('=')
+                    .next()
+                    .unwrap_or(name)
+                    .eq_ignore_ascii_case("exec")
+            });
         }
         if first.eq_ignore_ascii_case("include") {
             return parts.iter().any(|p| {
@@ -244,7 +252,11 @@ pub(crate) fn diagnose_blocking(
             command.env("SSH_AUTH_SOCK", "");
         }
     }
+    // Apps opened from Finder inherit only system folders; ProxyCommand helpers often live elsewhere.
+    let mut search = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    search.push(":/opt/homebrew/bin:/usr/local/bin");
     command
+        .env("PATH", search)
         .env("LC_ALL", "C")
         .args(["-vv", "-N", "-T", "-F"])
         .arg(&path)
@@ -344,6 +356,9 @@ mod tests {
     #[test]
     fn unsafe_config_is_not_evaluated() {
         assert!(unsafe_evaluation("Match host * exec \"touch /tmp/no\""));
+        assert!(unsafe_evaluation("Match host=* exec=\"touch /tmp/no\""));
+        assert!(unsafe_evaluation("Match !exec \"touch /tmp/no\""));
+        assert!(unsafe_evaluation("Match host * exec \"unterminated"));
         assert!(unsafe_evaluation("Include ~/.ssh/%h/config"));
         assert!(!unsafe_evaluation(
             "# Match exec ignored\nHost normal\n Include conf.d/*"

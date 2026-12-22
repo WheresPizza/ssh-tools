@@ -3,7 +3,7 @@
 use super::{agent_policy::AgentOptions, launcher::shell_quote};
 use crate::{
     error::{AppError, Result},
-    utils::{permissions::reject_symlink, ssh_runtime::AgentContext},
+    utils::{permissions::reject_symlink, process, ssh_runtime::AgentContext},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -120,18 +120,64 @@ fn read_small(path: &Path) -> Result<String> {
     Ok(text)
 }
 
+/// A damaged record must stay visible and dismissible, never block every other operation.
+fn load(dir: &Path, id: &str) -> Operation {
+    let record = read_small(&dir.join("operation.json"))
+        .and_then(|text| Ok(serde_json::from_str::<Operation>(&text)?));
+    match record {
+        Ok(operation) if operation.id == id => operation,
+        _ => Operation {
+            id: id.into(),
+            kind: "unreadable".into(),
+            target: dir.to_string_lossy().into(),
+            state: OperationState::Failed,
+            detail: "This saved terminal operation cannot be read, so its result is unknown. Check the agent or server, then dismiss it.".into(),
+            fingerprint: None,
+            exit_code: None,
+            started_at: 0,
+            agent: None,
+            options: None,
+        },
+    }
+}
+
+/// The wrapper's command line contains its unique operation directory. If the check itself
+/// fails, assume the command is alive rather than reporting an ending that was not observed.
+fn wrapper_alive(id: &str) -> bool {
+    let mut command = std::process::Command::new("/usr/bin/pgrep");
+    command.args(["-f", id]);
+    match process::run(command, std::time::Duration::from_secs(5)) {
+        Ok(output) if !output.timed_out => output.status.code() != Some(1),
+        _ => true,
+    }
+}
+
 fn refresh(dir: &Path, mut operation: Operation) -> Result<Operation> {
     if !operation.pending() {
         return Ok(operation);
     }
     let receipt = dir.join("exit-code");
     if !receipt.exists() {
-        return Ok(operation);
+        if !dir.join("running").exists() || wrapper_alive(&operation.id) {
+            return Ok(operation);
+        }
+        // The wrapper may have written its receipt between the two checks.
+        if !receipt.exists() {
+            operation.state = OperationState::Cancelled;
+            operation.detail = "The terminal command ended without reporting a result (for example, it was killed or the Mac restarted). Check the current agent or server state before retrying.".into();
+            save(dir, &operation)?;
+            return Ok(operation);
+        }
     }
-    let code = read_small(&receipt)?
-        .trim()
-        .parse::<i32>()
-        .map_err(|_| AppError::Process("Invalid terminal completion code".into()))?;
+    let Some(code) = read_small(&receipt)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+    else {
+        operation.state = OperationState::Failed;
+        operation.detail = "The terminal command finished, but its result cannot be read. Check the current agent or server state before retrying.".into();
+        save(dir, &operation)?;
+        return Ok(operation);
+    };
     operation.exit_code = Some(code);
     if [129, 130, 143].contains(&code) {
         operation.state = OperationState::Cancelled;
@@ -183,18 +229,14 @@ pub(crate) fn list_blocking() -> Result<Vec<Operation>> {
         if !entry.file_type()?.is_dir() || !entry.file_name().to_string_lossy().starts_with("op-") {
             continue;
         }
-        let dir = directory(&entry.file_name().to_string_lossy())?;
-        let path = dir.join("operation.json");
-        if !path.exists() {
+        let id = entry.file_name().to_string_lossy().into_owned();
+        let Ok(dir) = directory(&id) else {
+            continue;
+        };
+        if !dir.join("operation.json").exists() {
             continue;
         }
-        let operation: Operation = serde_json::from_str(&read_small(&path)?)?;
-        if operation.id != entry.file_name().to_string_lossy() {
-            return Err(AppError::InvalidInput(
-                "Operation identifier mismatch".into(),
-            ));
-        }
-        operations.push(refresh(&dir, operation)?);
+        operations.push(refresh(&dir, load(&dir, &id))?);
     }
     operations.sort_by_key(|op| op.started_at);
     Ok(operations)
@@ -218,10 +260,7 @@ pub async fn dismiss_terminal_operation(id: String) -> Result<()> {
             .lock()
             .map_err(|_| AppError::Process("Operation lock unavailable".into()))?;
         let dir = directory(&id)?;
-        let operation = refresh(
-            &dir,
-            serde_json::from_str(&read_small(&dir.join("operation.json"))?)?,
-        )?;
+        let operation = refresh(&dir, load(&dir, &id))?;
         if operation.pending() {
             return Err(AppError::InvalidInput(
                 "Finish or interrupt this operation in the terminal first.".into(),
@@ -229,6 +268,38 @@ pub async fn dismiss_terminal_operation(id: String) -> Result<()> {
         }
         std::fs::remove_dir_all(dir)?;
         Ok(())
+    })
+    .await
+    .map_err(|e| AppError::Process(e.to_string()))?
+}
+
+/// Creating the wrapper's own start marker makes a late terminal refuse to run the command,
+/// so an operation whose terminal never opened can be abandoned without racing it.
+fn cancel(dir: &Path, id: &str) -> Result<()> {
+    let mut operation = refresh(dir, load(dir, id))?;
+    if !operation.pending() {
+        return Ok(());
+    }
+    match std::fs::create_dir(dir.join("running")) {
+        Ok(()) => {
+            operation.state = OperationState::Cancelled;
+            operation.detail = "Cancelled before the command started. If its terminal opens later, the command will not run.".into();
+            save(dir, &operation)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(AppError::InvalidInput(
+            "The command is still running in the terminal. Press Ctrl+C there to interrupt it."
+                .into(),
+        )),
+        Err(e) => Err(e.into()),
+    }
+}
+#[tauri::command(rename_all = "snake_case")]
+pub async fn cancel_terminal_operation(id: String) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = OPERATION_LOCK
+            .lock()
+            .map_err(|_| AppError::Process("Operation lock unavailable".into()))?;
+        cancel(&directory(&id)?, &id)
     })
     .await
     .map_err(|e| AppError::Process(e.to_string()))?
@@ -300,7 +371,7 @@ pub(crate) fn launch(
 }
 fn receipt_script(dir: &Path, command: &str) -> String {
     let dir = shell_quote(&dir.to_string_lossy());
-    format!("#!/bin/sh\numask 077\noperation_dir={dir}\n/bin/mkdir \"$operation_dir/running\" 2>/dev/null || exit 70\nfinish() {{\n  result=$?\n  trap - EXIT HUP INT TERM\n  printf '%s\\n' \"$result\" > \"$operation_dir/exit-code.tmp\"\n  /bin/mv \"$operation_dir/exit-code.tmp\" \"$operation_dir/exit-code\"\n}}\ntrap finish EXIT\ntrap 'exit 129' HUP\ntrap 'exit 130' INT\ntrap 'exit 143' TERM\n{command}\nresult=$?\nprintf '\\nSSH GUI: command exited with code %s. Return to the app for verification.\\n' \"$result\"\nexit \"$result\"\n")
+    format!("#!/bin/sh\numask 077\noperation_dir={dir}\n/bin/mkdir \"$operation_dir/running\" 2>/dev/null || {{\n  printf 'SSH GUI: this operation was cancelled or has already run.\\n'\n  exit 70\n}}\nfinish() {{\n  result=$?\n  trap - EXIT HUP INT TERM\n  printf '%s\\n' \"$result\" > \"$operation_dir/exit-code.tmp\"\n  /bin/mv \"$operation_dir/exit-code.tmp\" \"$operation_dir/exit-code\"\n}}\ntrap finish EXIT\ntrap 'exit 129' HUP\ntrap 'exit 130' INT\ntrap 'exit 143' TERM\n{command}\nresult=$?\nprintf '\\nSSH GUI: command exited with code %s. Return to the app for verification.\\n' \"$result\"\nexit \"$result\"\n")
 }
 
 #[cfg(test)]
@@ -328,6 +399,86 @@ mod tests {
                 .code(),
             Some(70)
         );
+    }
+    fn pending(dir: &Path) -> Operation {
+        let operation = Operation {
+            id: dir.file_name().unwrap().to_string_lossy().into(),
+            kind: "server_install".into(),
+            target: "fixture".into(),
+            state: OperationState::AwaitingInput,
+            detail: String::new(),
+            fingerprint: None,
+            exit_code: None,
+            started_at: now(),
+            agent: None,
+            options: None,
+        };
+        save(dir, &operation).unwrap();
+        operation
+    }
+    fn fixture() -> tempfile::TempDir {
+        tempfile::Builder::new().prefix("op-").tempdir().unwrap()
+    }
+    #[test]
+    fn killed_terminal_does_not_leave_the_operation_pending() {
+        let dir = fixture();
+        let operation = pending(dir.path());
+        let script = dir.path().join("run.sh");
+        std::fs::write(&script, receipt_script(dir.path(), "/bin/sleep 30")).unwrap();
+        // Not started yet: waiting is correct.
+        assert!(refresh(dir.path(), operation.clone()).unwrap().pending());
+        let mut child = std::process::Command::new("/bin/sh");
+        {
+            use std::os::unix::process::CommandExt;
+            child.process_group(0);
+        }
+        let mut child = child.arg(&script).spawn().unwrap();
+        let start = std::time::Instant::now();
+        while !dir.path().join("running").exists() {
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(refresh(dir.path(), operation.clone()).unwrap().pending());
+        assert!(cancel(dir.path(), &operation.id).is_err());
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        child.wait().unwrap();
+        let ended = refresh(dir.path(), operation).unwrap();
+        assert_eq!(ended.state, OperationState::Cancelled);
+        assert_eq!(ended.exit_code, None);
+    }
+    #[test]
+    fn cancelling_before_start_prevents_a_late_terminal_from_running() {
+        let dir = fixture();
+        let operation = pending(dir.path());
+        let script = dir.path().join("run.sh");
+        let marker = dir.path().join("ran");
+        let command = format!("/usr/bin/touch {}", shell_quote(&marker.to_string_lossy()));
+        std::fs::write(&script, receipt_script(dir.path(), &command)).unwrap();
+        cancel(dir.path(), &operation.id).unwrap();
+        assert_eq!(
+            load(dir.path(), &operation.id).state,
+            OperationState::Cancelled
+        );
+        let status = std::process::Command::new("/bin/sh")
+            .arg(script)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(70));
+        assert!(!marker.exists());
+    }
+    #[test]
+    fn damaged_records_and_receipts_are_reported_without_blocking() {
+        let dir = fixture();
+        let operation = pending(dir.path());
+        std::fs::write(dir.path().join("exit-code"), "").unwrap();
+        assert_eq!(
+            refresh(dir.path(), operation.clone()).unwrap().state,
+            OperationState::Failed
+        );
+        std::fs::write(dir.path().join("operation.json"), "{").unwrap();
+        let damaged = refresh(dir.path(), load(dir.path(), &operation.id)).unwrap();
+        assert_eq!(damaged.state, OperationState::Failed);
+        assert_eq!(damaged.id, operation.id);
     }
     #[test]
     fn receipt_survives_terminal_interrupt() {

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TerminalOperations } from "./TerminalOperations";
 import { useOperations } from "../../lib/operations";
 import * as api from "../../lib/tauri";
-vi.mock("../../lib/tauri", () => ({ listTerminalOperations: vi.fn(), dismissTerminalOperation: vi.fn() }));
+vi.mock("../../lib/tauri", () => ({ listTerminalOperations: vi.fn(), dismissTerminalOperation: vi.fn(), cancelTerminalOperation: vi.fn() }));
 const pending: api.TerminalOperation = { id: "op-fixture", kind: "agent_add", target: "/fixture/key", state: "awaiting_input", detail: "Enter passphrase in the terminal", fingerprint: "SHA256:fixture", exit_code: null, started_at: 0 };
 beforeEach(() => { vi.resetAllMocks(); useOperations.setState({ operations: [] }); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -34,5 +34,18 @@ it("recovers a failed operation on mount and only removes it after explicit dism
   fireEvent.click(screen.getByRole("button", { name: "Dismiss result" }));
   await act(async () => {});
   expect(api.dismissTerminalOperation).toHaveBeenCalledWith(pending.id);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+it("offers to stop waiting and keeps a refusal visible across status polls", async () => {
+  vi.useFakeTimers();
+  vi.mocked(api.listTerminalOperations).mockResolvedValue([pending]);
+  vi.mocked(api.cancelTerminalOperation).mockRejectedValue(new Error("Still running in the terminal"));
+  render(<TerminalOperations />);
+  await act(async () => {});
+  fireEvent.click(screen.getByRole("button", { name: "Stop waiting" }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(api.cancelTerminalOperation).toHaveBeenCalledWith(pending.id);
+  expect(screen.getByRole("alert").textContent).toContain("Still running in the terminal");
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
   expect(screen.queryByRole("alert")).toBeNull();
 });

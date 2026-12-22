@@ -17,12 +17,12 @@ function VerifyStatusIcon({ status }: { status: VerifyState }) {
     return <span className="inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin text-muted-foreground" />;
   }
   if (status === 'match') {
-    return <span className="text-success dark:text-green-400 font-bold">✓</span>;
+    return <span className="text-success font-semibold">✓ Match</span>;
   }
   if (status === 'mismatch') {
-    return <span className="text-red-600 dark:text-red-400 font-bold">✗</span>;
+    return <span className="text-destructive font-semibold">✗ Mismatch</span>;
   }
-  return <span className="text-yellow-600 dark:text-yellow-400 font-bold">⚠</span>;
+  return <span className="text-warning font-semibold">⚠ Not compared</span>;
 }
 
 export function KnownHostsTable({ entries, selected, onSelect, onDelete, verifyStatus, verifyErrors, onVerify }: KnownHostsTableProps) {

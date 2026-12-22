@@ -1,13 +1,15 @@
-import { useOperations } from "../lib/operations";
 // @vitest-environment jsdom
+import { useOperations } from "../lib/operations";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { SshKeysPage } from "./ssh-keys/SshKeysPage";
 import { KnownHostsPage } from "./known-hosts/KnownHostsPage";
+import { SshConfigPage } from "./ssh-config/SshConfigPage";
 import { BackupPanel } from "../components/common/BackupPanel";
 import { KeyGeneratorDialog } from "./ssh-keys/KeyGeneratorDialog";
 import { useStore } from "../stores";
 import * as api from "../lib/tauri";
+import { listen } from "@tauri-apps/api/event";
 
 vi.mock("../lib/tauri", () => ({
   listKeyMetadata: vi.fn(), saveKeyMetadata: vi.fn(), auditSshKeys: vi.fn(),
@@ -105,11 +107,12 @@ describe("recovery and key safety", () => {
     fireEvent.change(screen.getByLabelText("Passphrase (optional)"), { target: { value: "fixture" } });
     fireEvent.click(screen.getByRole("button", { name: "Generate" }));
     expect(api.generateSshKey).not.toHaveBeenCalled();
-    expect(useStore.getState().toast?.message).toBe("Passphrases do not match");
+    expect(screen.getByRole("alert").textContent).toBe("Passphrases do not match");
     fireEvent.change(screen.getByLabelText("Confirm Passphrase"), { target: { value: "fixture" } });
     vi.mocked(api.generateSshKey).mockRejectedValue(new Error("File already exists"));
     fireEvent.click(screen.getByRole("button", { name: "Generate" }));
-    await waitFor(() => expect(useStore.getState().toast?.message).toContain("File already exists"));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("File already exists"));
+    expect(useStore.getState().toast).toBeNull();
     expect(closed).not.toHaveBeenCalled();
   });
 });
@@ -228,4 +231,41 @@ it("keeps recovery failure inside the confirmation dialog", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Restore this version" }));
   fireEvent.click(screen.getByRole("button", { name: "Restore" }));
   expect(await within(screen.getByRole("dialog")).findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("backup changed"));
+});
+
+// Any write under ~/.ssh emits these events; an open confirmation must survive the reload.
+const emit = async (name: string) => {
+  const handlers = vi.mocked(listen).mock.calls.filter(([event]) => event === name).map(([, handler]) => handler as unknown as () => void);
+  expect(handlers.length).toBeGreaterThan(0);
+  await act(async () => { handlers.forEach(handler => handler()); });
+};
+it("keeps a key deletion confirmation open while the library refreshes", async () => {
+  render(<SshKeysPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  await within(screen.getByRole("dialog")).findByRole("button", { name: "Delete" });
+  vi.mocked(api.listSshKeys).mockReturnValue(new Promise(() => {}));
+  await emit("ssh-keys-changed");
+  expect(screen.getByRole("dialog")).toBeTruthy();
+});
+it("keeps a host deletion confirmation open while the configuration refreshes", async () => {
+  render(<SshConfigPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  vi.mocked(api.getSshConfig).mockReturnValue(new Promise(() => {}));
+  await emit("ssh-config-changed");
+  expect(screen.getByRole("dialog")).toBeTruthy();
+});
+it("keeps a custom key filename when the algorithm changes", () => {
+  render(<KeyGeneratorDialog onClose={vi.fn()} onCancel={vi.fn()} />);
+  const filename = screen.getByLabelText("Filename") as HTMLInputElement;
+  fireEvent.change(screen.getByLabelText("Algorithm"), { target: { value: "Rsa4096" } });
+  expect(filename.value).toBe("id_rsa");
+  fireEvent.change(filename, { target: { value: "github-work" } });
+  fireEvent.change(screen.getByLabelText("Algorithm"), { target: { value: "Ed25519" } });
+  expect(filename.value).toBe("github-work");
+});
+it("states a trusted-host mismatch in words", async () => {
+  vi.mocked(api.verifyKnownHost).mockResolvedValue(false);
+  render(<KnownHostsPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Compare key" }));
+  expect(await screen.findByText(/Mismatch/)).toBeTruthy();
 });

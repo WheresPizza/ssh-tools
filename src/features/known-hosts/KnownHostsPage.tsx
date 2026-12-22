@@ -86,7 +86,7 @@ export function KnownHostsPage() {
     } finally { verifying.current.delete(entry.line_number); }
   };
 
-  const handleBulkDelete = () => setPendingDelete(knownHosts.filter(e => selected.has(e.line_number)));
+  const handleBulkDelete = () => { setError(null); setPendingDelete(knownHosts.filter(e => selected.has(e.line_number))); };
 
   const filtered = knownHosts.filter((h) =>
     h.hostname.toLowerCase().includes(search.toLowerCase()) ||
@@ -128,7 +128,7 @@ export function KnownHostsPage() {
         )}
       </div>
 
-      {knownHostsLoading ? (
+      {knownHostsLoading && knownHosts.length === 0 ? (
         <div className="flex items-center justify-center py-16">
           <div className="text-muted-foreground text-sm">Loading...</div>
         </div>

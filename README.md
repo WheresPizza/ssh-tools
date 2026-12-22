@@ -16,7 +16,7 @@ Built with **Tauri, Rust, React and TypeScript**, with a terminal-inspired inter
 | **SSH Keys** | Generate Ed25519, RSA or ECDSA keys; import existing keys; copy or recover public keys; inspect permissions and references before deletion. Inspect key details, organize with shared tags/notes, and run a read-only local audit. Check repository references, set up access through this key’s Git profile alias, and replace selected host/profile key references with a reviewed wizard. |
 | **Trusted Hosts** | Inspect server identities in `known_hosts`, compare stored keys with a network scan, and remove selected trust records. |
 | **Diagnostics** | Inspect effective OpenSSH settings and agent availability, then explicitly test public-key authentication with a bounded timeout. |
-| **Settings** | Choose your terminal and review or restore the previous version of supported SSH configuration/trust files. |
+| **Settings** | Choose your terminal and color theme, check the running version and agent, and review or restore the previous version of supported SSH configuration/trust files. |
 
 Key management also includes:
 
@@ -31,7 +31,7 @@ Key management also includes:
 
 Download a build from [GitHub Releases](https://github.com/WheresPizza/ssh-tools/releases), when available. Choose the artifact matching your Mac's architecture, open the `.dmg`, and drag **SSH GUI.app** to Applications. This release targets **macOS**; Linux and Windows are not validated release targets.
 
-Published 0.3.2 builds have no Developer ID signature or notarization. The local 0.3.3 candidate adds ad-hoc bundle signing with Hardened Runtime; it is **not Developer ID signed or notarized**. macOS may block opening these builds. Release assets should state their signing status; do not expect a notarized installer. If no compatible asset is available, [build from source](docs/DEVELOPMENT.md).
+Builds are ad-hoc signed with Hardened Runtime since 0.3.3 and are **not Developer ID signed or notarized**. macOS may block opening them. Release assets should state their signing status; do not expect a notarized installer. If no compatible asset is available, [build from source](docs/DEVELOPMENT.md).
 
 The app uses the OpenSSH tools on your machine. Key installation additionally needs `ssh-copy-id`. Terminal, iTerm2, Alacritty and kitty are supported in their standard macOS locations; Terminal is the fallback.
 
@@ -90,7 +90,3 @@ The final command produces native bundles under `src-tauri/target/release/bundle
 ## License
 
 [MIT](LICENSE).
-
-## Local stabilization candidate
-
-Work on 0.3.3 focuses on reliable SSH-agent completion, command routing, persistent errors and ECDSA interoperability. It is **not yet accepted as stable or published**. The [acceptance matrix](docs/releases/0.3.3-verification.md) distinguishes passing automated checks from pending native Terminal.app, installation and upgrade scenarios. Settings in the candidate shows the actual running version and executable location.

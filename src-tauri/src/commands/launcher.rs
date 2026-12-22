@@ -18,8 +18,8 @@ pub async fn launch_ssh_connection(host_alias: String) -> Result<()> {
 fn launch_ssh_connection_blocking(host_alias: String) -> Result<()> {
     validate_destination(&host_alias)?;
     let command = format!(
-        "{} {} {} -- {}",
-        terminal_environment()?,
+        "/usr/bin/env {} {} {} -- {}",
+        terminal_environment(),
         shell_quote(&ssh_runtime::program("ssh")?.to_string_lossy()),
         connection_arguments()?,
         shell_quote(&host_alias)
@@ -59,6 +59,9 @@ pub fn set_preferred_terminal(terminal: String) -> Result<()> {
             "Select an installed supported terminal".into(),
         ));
     }
+    let _guard = crate::commands::app::CONFIG_LOCK
+        .lock()
+        .map_err(|_| AppError::Process("Settings lock unavailable".into()))?;
     let mut config = get_app_config()?;
     config.preferred_terminal = Some(terminal.clone());
     save_app_config(config)?;
@@ -104,14 +107,18 @@ fn copy_key_to_server_blocking(
         file.sync_all()?;
     }
 
-    let mut environment = terminal_environment()?;
+    // ssh-copy-id resolves ssh through PATH: system tools first, then the user's proxy helpers.
+    let mut environment = format!(
+        "PATH=/usr/bin:/bin:/usr/sbin:/sbin:\"$PATH\" LC_ALL=C {}",
+        terminal_environment()
+    );
     if let Some(workspace) = crate::utils::ssh_dir::workspace_root()? {
         let home = workspace.join("transfer-home");
         std::fs::create_dir_all(home.join(".ssh"))?;
         environment.push_str(&format!(" HOME={}", shell_quote(&home.to_string_lossy())));
     }
     let cmd = format!(
-        "{} {} -f {} -i {} {}",
+        "/usr/bin/env {} {} -f {} -i {} {}",
         environment,
         shell_quote(&ssh_runtime::program("ssh-copy-id")?.to_string_lossy()),
         connection_arguments()?,
@@ -131,14 +138,18 @@ fn copy_key_to_server_blocking(
 
 // An absent agent is compatible with SSH's direct key/password authentication.
 // Preserve explicit values (including unavailable sockets), never inherit the terminal's agent.
-fn terminal_environment() -> Result<String> {
+// PATH and locale stay the terminal's own: ProxyCommand helpers and SendEnv depend on them.
+fn terminal_environment() -> String {
     let socket = match std::env::var_os("SSH_AUTH_SOCK") {
         Some(value) => value.to_string_lossy().into_owned(),
         None => ssh_runtime::AgentContext::resolve()
             .map(|a| a.socket.to_string_lossy().into_owned())
             .unwrap_or_default(),
     };
-    Ok(format!("/usr/bin/env PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C SSH_ASKPASS_REQUIRE=never SSH_AUTH_SOCK={}", shell_quote(&socket)))
+    format!(
+        "SSH_ASKPASS_REQUIRE=never SSH_AUTH_SOCK={}",
+        shell_quote(&socket)
+    )
 }
 fn connection_arguments() -> Result<String> {
     let config = crate::utils::ssh_dir::get_ssh_config_path()?;
@@ -220,7 +231,9 @@ pub fn launch_terminal_command(command: &str) -> Result<()> {
             ));
         }
     } else {
-        Command::new(program).args(args).spawn()?;
+        let mut child = Command::new(program).args(args).spawn()?;
+        // Reap the terminal when it closes; its lifetime is independent of this request.
+        std::thread::spawn(move || child.wait());
     }
     Ok(())
 }

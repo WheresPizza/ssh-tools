@@ -15,6 +15,38 @@ fn config_file_path() -> Result<PathBuf> {
     Ok(get_config_dir()?.join("config.json"))
 }
 
+/// Serializes read-modify-write updates of individual preferences.
+pub(crate) static CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `None` follows the system appearance.
+pub(crate) fn parse_theme(value: &str) -> Result<Option<tauri::Theme>> {
+    match value {
+        "system" => Ok(None),
+        "light" => Ok(Some(tauri::Theme::Light)),
+        "dark" => Ok(Some(tauri::Theme::Dark)),
+        _ => Err(crate::error::AppError::InvalidInput(
+            "Theme must be system, light or dark".into(),
+        )),
+    }
+}
+
+/// The native appearance drives both the title bar and the webview's color scheme.
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_theme<R: tauri::Runtime>(app: tauri::AppHandle<R>, theme: String) -> Result<()> {
+    app.set_theme(save_theme(theme)?);
+    Ok(())
+}
+pub(crate) fn save_theme(theme: String) -> Result<Option<tauri::Theme>> {
+    let native = parse_theme(&theme)?;
+    let _guard = CONFIG_LOCK
+        .lock()
+        .map_err(|_| crate::error::AppError::Process("Settings lock unavailable".into()))?;
+    let mut config = get_app_config()?;
+    config.theme = theme;
+    save_app_config(config)?;
+    Ok(native)
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn get_app_config() -> Result<AppConfig> {
     let path = config_file_path()?;
@@ -164,6 +196,14 @@ fn fix_permissions_blocking() -> Result<Vec<PermissionIssue>> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    #[test]
+    fn preferences_tolerate_missing_fields_and_reject_unknown_themes() {
+        let config: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.theme, "system");
+        assert_eq!(parse_theme("system").unwrap(), None);
+        assert_eq!(parse_theme("dark").unwrap(), Some(tauri::Theme::Dark));
+        assert!(parse_theme("sepia").is_err());
+    }
     #[test]
     fn permission_targets_skip_links_and_unrelated_files() {
         let dir = tempfile::tempdir().unwrap();
