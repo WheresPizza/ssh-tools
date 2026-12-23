@@ -27,6 +27,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: cargo fmt
+        run: cargo fmt -- --check
+        working-directory: src-tauri
       - name: cargo check
         run: cargo check --locked
         working-directory: src-tauri

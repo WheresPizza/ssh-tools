@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- Close kitty when its operation finishes. Previously every operation left an idle kitty process running.
+
+## 0.3.3
+
+- Published as a pre-release: some native acceptance checks are still open. See the [acceptance report](docs/releases/0.3.3-verification.md).
+- Added a System/Light/Dark theme choice in Settings.
+- Added **Stop waiting** for terminal operations whose terminal never opened. Operations whose terminal was killed become cancelled, and damaged operation records can be dismissed.
+- Use system OpenSSH paths, bounded subprocesses and one explicitly selected agent per operation; only missing GUI agent environment may use the macOS launchd agent.
+- Track terminal completion separately from launch. Verify agent enrollment by fingerprint, retain pending/failed/cancelled results across app restarts, and prevent duplicate interactive enrollment.
+- Fix valid ECDSA keys rejected because of short private scalars; validate generated pairs before publishing files. Passphrases never enter process arguments or completion receipts.
+- Retain action errors and failed dialogs, allow trusted-host comparisons to be retried, block overlapping import pickers and invalid diagnostic ports, and improve modal keyboard/scroll behavior.
+- Display the running version, executable, architecture, workspace, system tools and agent in Settings. Connection launch no longer implies successful authentication.
+- Seal macOS bundles with an ad-hoc signature, retain Hardened Runtime and declare the Apple Events entitlement required for terminal automation. Developer ID signing and notarization remain unavailable.
+- Keep delete confirmations open when lists refresh in the background.
+- Insert new SSH config directives after the host's last directive, not beneath the next host's comment.
+- Report an unavailable host key type as an error, not as a mismatch. Trusted Hosts results use words as well as icons.
+- Keep the key list available when a subfolder disappears or cannot be read, and keep the project-folder list editable when a saved folder is missing.
+- Keep a custom filename when the key algorithm changes. Show file times in local time.
+- Treat `Match exec=…`, negated `exec` and unparseable Match/Include lines as unsafe for automatic configuration checks.
+- Bring iTerm2 to the front, and keep Alacritty and kitty windows open after a failed command.
+- Find Homebrew `ProxyCommand` helpers during authentication tests.
+- Update source-map-js, vite, vitest, undici, parse5 and semver to resolve npm audit advisories in development tools.
+- Expand IPC/PTY/loopback and UI regressions, including failed authentication, cancellation, restart and public-key installation through the production command.
+
 ## 0.3.2
 
 - Added **Replace key references** in key details: choose a new identity, inspect host/profile references, select changes, review before/after values and apply after acknowledging public-key registration.

@@ -120,6 +120,12 @@ fn which_terminal(cmd: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Alacritty and kitty close with their command, hiding the error the user has to read.
+#[cfg(target_os = "macos")]
+fn pause_on_failure(command: &str) -> String {
+    format!("{command}\nresult=$?\n[ \"$result\" -eq 0 ] || {{\n  printf '\\nCommand exited with code %s. Press Return to close this window. ' \"$result\"\n  read -r _\n}}\nexit \"$result\"")
+}
+
 /// Build the command args to launch ssh in a given terminal
 pub fn build_launch_args(terminal_name: &str, ssh_command: &str) -> (String, Vec<String>) {
     #[cfg(target_os = "macos")]
@@ -128,6 +134,7 @@ pub fn build_launch_args(terminal_name: &str, ssh_command: &str) -> (String, Vec
             "iTerm2" => {
                 let script = format!(
                     r#"tell application "iTerm2"
+                        activate
                         create window with default profile
                         tell current session of current window
                             write text "{}"
@@ -135,7 +142,10 @@ pub fn build_launch_args(terminal_name: &str, ssh_command: &str) -> (String, Vec
                     end tell"#,
                     ssh_command.replace('\\', r"\\").replace('"', r#"\""#)
                 );
-                ("osascript".to_string(), vec!["-e".to_string(), script])
+                (
+                    "/usr/bin/osascript".to_string(),
+                    vec!["-e".to_string(), script],
+                )
             }
             "Terminal" => {
                 let script = format!(
@@ -145,7 +155,10 @@ pub fn build_launch_args(terminal_name: &str, ssh_command: &str) -> (String, Vec
                     end tell"#,
                     ssh_command.replace('\\', r"\\").replace('"', r#"\""#)
                 );
-                ("osascript".to_string(), vec!["-e".to_string(), script])
+                (
+                    "/usr/bin/osascript".to_string(),
+                    vec!["-e".to_string(), script],
+                )
             }
             "Warp" => {
                 // Warp has no stable command execution interface; use Terminal for this operation.
@@ -155,14 +168,21 @@ pub fn build_launch_args(terminal_name: &str, ssh_command: &str) -> (String, Vec
                 "/Applications/Alacritty.app/Contents/MacOS/alacritty".to_string(),
                 vec![
                     "-e".to_string(),
-                    "sh".to_string(),
+                    "/bin/sh".to_string(),
                     "-c".to_string(),
-                    ssh_command.to_string(),
+                    pause_on_failure(ssh_command),
                 ],
             ),
             "kitty" => (
                 "/Applications/kitty.app/Contents/MacOS/kitty".to_string(),
-                vec!["sh".to_string(), "-c".to_string(), ssh_command.to_string()],
+                vec![
+                    // kitty otherwise keeps running without windows after every operation.
+                    "-o".to_string(),
+                    "macos_quit_when_last_window_closed=yes".to_string(),
+                    "/bin/sh".to_string(),
+                    "-c".to_string(),
+                    pause_on_failure(ssh_command),
+                ],
             ),
             _ => {
                 // Fallback: Terminal.app AppleScript
@@ -173,7 +193,10 @@ pub fn build_launch_args(terminal_name: &str, ssh_command: &str) -> (String, Vec
                     end tell"#,
                     ssh_command.replace('\\', r"\\").replace('"', r#"\""#)
                 );
-                ("osascript".to_string(), vec!["-e".to_string(), script])
+                (
+                    "/usr/bin/osascript".to_string(),
+                    vec!["-e".to_string(), script],
+                )
             }
         }
     }
@@ -185,7 +208,7 @@ pub fn build_launch_args(terminal_name: &str, ssh_command: &str) -> (String, Vec
                 "gnome-terminal".to_string(),
                 vec![
                     "--".to_string(),
-                    "sh".to_string(),
+                    "/bin/sh".to_string(),
                     "-c".to_string(),
                     ssh_command.to_string(),
                 ],
@@ -246,7 +269,7 @@ mod tests {
         #[test]
         fn iterm2_uses_osascript_with_iterm_script() {
             let (program, args) = build_launch_args("iTerm2", "ssh myserver");
-            assert_eq!(program, "osascript");
+            assert_eq!(program, "/usr/bin/osascript");
             let script = args.last().unwrap();
             assert!(script.contains("iTerm2"));
             assert!(script.contains("ssh myserver"));
@@ -255,7 +278,7 @@ mod tests {
         #[test]
         fn terminal_app_uses_do_script() {
             let (program, args) = build_launch_args("Terminal", "ssh myserver");
-            assert_eq!(program, "osascript");
+            assert_eq!(program, "/usr/bin/osascript");
             let script = args.last().unwrap();
             assert!(script.contains("do script"));
             assert!(script.contains("ssh myserver"));
@@ -265,32 +288,46 @@ mod tests {
         fn alacritty_uses_sh_dash_c() {
             let (program, args) = build_launch_args("Alacritty", "ssh myserver");
             assert!(program.ends_with("/alacritty"));
-            assert!(args.contains(&"-e".to_string()));
-            assert!(args.contains(&"sh".to_string()));
-            assert!(args.contains(&"-c".to_string()));
-            assert!(args.contains(&"ssh myserver".to_string()));
+            assert_eq!(args[..3], ["-e", "/bin/sh", "-c"]);
+            assert!(args[3].starts_with("ssh myserver\n"));
         }
 
         #[test]
         fn kitty_uses_sh_dash_c() {
             let (program, args) = build_launch_args("kitty", "ssh myserver");
             assert!(program.ends_with("/kitty"));
-            assert!(args.contains(&"sh".to_string()));
-            assert!(args.contains(&"-c".to_string()));
-            assert!(args.contains(&"ssh myserver".to_string()));
+            assert_eq!(args[..2], ["-o", "macos_quit_when_last_window_closed=yes"]);
+            assert_eq!(args[2..4], ["/bin/sh", "-c"]);
+            assert!(args[4].starts_with("ssh myserver\n"));
+        }
+
+        #[test]
+        fn failure_pauses_and_success_closes_with_the_original_status() {
+            for (command, code, paused) in [("true", 0, false), ("sh -c 'exit 7'", 7, true)] {
+                let output = std::process::Command::new("/bin/sh")
+                    .args(["-c", &pause_on_failure(command)])
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(code));
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout).contains("Press Return"),
+                    paused
+                );
+            }
         }
 
         #[test]
         fn warp_uses_open_dash_a() {
             let (program, args) = build_launch_args("Warp", "ssh myserver");
-            assert_eq!(program, "osascript");
+            assert_eq!(program, "/usr/bin/osascript");
             assert!(args.last().unwrap().contains("Terminal"));
         }
 
         #[test]
         fn unknown_terminal_falls_back_to_terminal_app() {
             let (program, args) = build_launch_args("SomeUnknownTerm", "ssh myserver");
-            assert_eq!(program, "osascript");
+            assert_eq!(program, "/usr/bin/osascript");
             let script = args.last().unwrap();
             assert!(script.contains("Terminal"));
         }

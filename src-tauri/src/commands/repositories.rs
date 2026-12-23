@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -53,23 +52,32 @@ fn roots_blocking() -> Result<Vec<String>> {
         Err(e) => Err(e.into()),
     }
 }
+/// A saved folder can disappear (deleted, unmounted disk). Keep it so that the rest of the
+/// list stays editable; scans already warn about it.
+fn normalize_roots(roots: Vec<String>, saved: &[String]) -> Result<Vec<String>> {
+    let mut normalized = Vec::new();
+    for value in roots {
+        let path = PathBuf::from(&value);
+        let value = if path.is_absolute() && path.is_dir() {
+            path.canonicalize()?.to_string_lossy().to_string()
+        } else if saved.contains(&value) {
+            value
+        } else {
+            return Err(invalid("Select an existing absolute project folder"));
+        };
+        if !normalized.contains(&value) {
+            normalized.push(value);
+        }
+    }
+    Ok(normalized)
+}
 #[tauri::command(rename_all = "snake_case")]
 pub async fn set_repository_roots(roots: Vec<String>) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
         if roots.len() > 32 {
             return Err(invalid("Choose at most 32 project folders"));
         }
-        let mut normalized = Vec::new();
-        for value in roots {
-            let path = PathBuf::from(value);
-            if !path.is_absolute() || !path.is_dir() {
-                return Err(invalid("Select an existing absolute project folder"));
-            }
-            let path = path.canonicalize()?.to_string_lossy().to_string();
-            if !normalized.contains(&path) {
-                normalized.push(path);
-            }
-        }
+        let normalized = normalize_roots(roots, &roots_blocking().unwrap_or_default())?;
         let _guard = crate::utils::SSH_WRITE_LOCK
             .lock()
             .map_err(|_| invalid("Settings lock unavailable"))?;
@@ -93,11 +101,13 @@ pub(crate) fn bounded_text(path: &Path) -> Result<String> {
 pub(crate) fn git_config(path: &Path) -> Result<Vec<(String, String)>> {
     bounded_text(path)?;
     // --file and --no-includes prevent repository configuration from causing further reads.
-    let output = Command::new("git")
-        .args(["config", "--no-includes", "--file"])
-        .arg(path)
-        .args(["--null", "--list"])
-        .output()?;
+    let output = crate::utils::process::output(
+        crate::utils::ssh_runtime::command("git")?
+            .args(["config", "--no-includes", "--file"])
+            .arg(path)
+            .args(["--null", "--list"]),
+        std::time::Duration::from_secs(30),
+    )?;
     if !output.status.success() {
         return Err(invalid(format!(
             "Cannot parse Git config: {}",
@@ -559,6 +569,18 @@ pub async fn get_key_usage(key_path: String) -> Result<KeyUsage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_saved_folders_do_not_block_list_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().canonicalize().unwrap();
+        let existing = existing.to_string_lossy().to_string();
+        let gone = "/nonexistent/fixture-project".to_string();
+        assert_eq!(
+            normalize_roots(vec![gone.clone(), existing.clone()], &[gone.clone()]).unwrap(),
+            vec![gone.clone(), existing]
+        );
+        assert!(normalize_roots(vec![gone], &[]).is_err());
+    }
     #[test]
     fn remote_urls_and_secrets() {
         assert_eq!(

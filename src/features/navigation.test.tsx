@@ -9,6 +9,7 @@ import * as api from "../lib/tauri";
 vi.mock("../lib/tauri", () => ({
   getDetectedTerminal: vi.fn(), setPreferredTerminal: vi.fn(), listBackups: vi.fn(),
   listSshKeys: vi.fn().mockResolvedValue([]), listAgentKeys: vi.fn().mockResolvedValue([]), listAgentEnrollments: vi.fn().mockResolvedValue([]), listKeyMetadata: vi.fn().mockResolvedValue({ entries: {}, revision: "v" }), auditPermissions: vi.fn().mockResolvedValue([]),
+  getAppConfig: vi.fn().mockResolvedValue({ preferred_terminal: null, theme: "system" }), setTheme: vi.fn(), getRuntimeInfo: vi.fn().mockRejectedValue(new Error("unavailable")),
   getWorkspace: vi.fn(), getSshConfig: vi.fn(), launchSshConnection: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
@@ -66,4 +67,17 @@ it("migrates the removed repository tab to the key library", async () => {
   render(<App />);
   await waitFor(() => expect(useStore.getState().activeTab).toBe("ssh-keys"));
   expect(await screen.findByRole("heading", { name: "SSH Keys" })).toBeTruthy();
+});
+
+it("applies a theme choice and keeps the saved one when it fails", async () => {
+  render(<SettingsPage />);
+  const pressed = (name: string) => screen.getByRole("button", { name }).getAttribute("aria-pressed");
+  await waitFor(() => expect(pressed("System")).toBe("true"));
+  fireEvent.click(screen.getByRole("button", { name: "Dark" }));
+  await waitFor(() => expect(pressed("Dark")).toBe("true"));
+  expect(api.setTheme).toHaveBeenCalledWith("dark");
+  vi.mocked(api.setTheme).mockRejectedValueOnce(new Error("Settings are read-only"));
+  fireEvent.click(screen.getByRole("button", { name: "Light" }));
+  expect(await screen.findByText(/Settings are read-only/)).toBeTruthy();
+  expect(pressed("Dark")).toBe("true");
 });

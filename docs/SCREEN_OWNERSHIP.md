@@ -9,7 +9,7 @@ Every mutation has one owning screen. A contextual shortcut is useful when it op
 | SSH Keys | Local private/public key pairs and agent enrollment | Generate/import, recover public part, copy public part, install public key, agent policy, file permissions, dependency-aware deletion, key details, shared annotations, local key audit, project scan coverage and reviewed repository access setup and the key replacement wizard | Git accounts, known_hosts server identities |
 | Trusted Hosts | Server public identities in known_hosts | Compare server keys, remove local trust records | Client keys, account authentication or deleting connection aliases |
 | Diagnostics | Effective configuration and authentication evidence | One shared diagnostic workflow, explicit network authentication test | Editing entities or implicitly opening sessions |
-| Settings | Application-wide preferences and file recovery | Terminal preference and one backup review/restore workflow | Another host list or key backup claims |
+| Settings | Application-wide preferences and file recovery | Terminal and theme preferences, runtime information and one backup review/restore workflow | Another host list or key backup claims |
 
 ## Changes from the previous layout
 

@@ -70,7 +70,22 @@ pub fn regular_files(root: &std::path::Path) -> Result<Vec<PathBuf>> {
                 "SSH directory nesting exceeds 32 levels".into(),
             ));
         }
-        for entry in std::fs::read_dir(dir)? {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            // ssh-copy-id and other tools create short-lived folders here, and one unreadable
+            // subfolder must not hide the whole library. The root itself must be readable.
+            Err(e)
+                if depth > 0
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                    ) =>
+            {
+                return Ok(())
+            }
+            Err(e) => return Err(e.into()),
+        };
+        for entry in entries {
             let entry = entry?;
             let name = entry.file_name();
             if name.to_string_lossy().starts_with('.') {
@@ -171,6 +186,20 @@ mod validation_tests {
             assert!(validate_key_filename(name).is_err(), "{name}");
         }
         assert!(validate_key_filename("github-work_ed25519").is_ok());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_subfolder_does_not_hide_other_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("key"), "").unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let files = regular_files(dir.path());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(files.unwrap(), vec![dir.path().join("key")]);
+        assert!(regular_files(&dir.path().join("missing")).is_err());
     }
     #[test]
     fn refuses_nonkeys_and_outside_paths() {

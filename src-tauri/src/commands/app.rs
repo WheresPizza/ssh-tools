@@ -15,6 +15,38 @@ fn config_file_path() -> Result<PathBuf> {
     Ok(get_config_dir()?.join("config.json"))
 }
 
+/// Serializes read-modify-write updates of individual preferences.
+pub(crate) static CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `None` follows the system appearance.
+pub(crate) fn parse_theme(value: &str) -> Result<Option<tauri::Theme>> {
+    match value {
+        "system" => Ok(None),
+        "light" => Ok(Some(tauri::Theme::Light)),
+        "dark" => Ok(Some(tauri::Theme::Dark)),
+        _ => Err(crate::error::AppError::InvalidInput(
+            "Theme must be system, light or dark".into(),
+        )),
+    }
+}
+
+/// The native appearance drives both the title bar and the webview's color scheme.
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_theme<R: tauri::Runtime>(app: tauri::AppHandle<R>, theme: String) -> Result<()> {
+    app.set_theme(save_theme(theme)?);
+    Ok(())
+}
+pub(crate) fn save_theme(theme: String) -> Result<Option<tauri::Theme>> {
+    let native = parse_theme(&theme)?;
+    let _guard = CONFIG_LOCK
+        .lock()
+        .map_err(|_| crate::error::AppError::Process("Settings lock unavailable".into()))?;
+    let mut config = get_app_config()?;
+    config.theme = theme;
+    save_app_config(config)?;
+    Ok(native)
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn get_app_config() -> Result<AppConfig> {
     let path = config_file_path()?;
@@ -165,6 +197,14 @@ fn fix_permissions_blocking() -> Result<Vec<PermissionIssue>> {
 mod tests {
     use super::*;
     #[test]
+    fn preferences_tolerate_missing_fields_and_reject_unknown_themes() {
+        let config: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.theme, "system");
+        assert_eq!(parse_theme("system").unwrap(), None);
+        assert_eq!(parse_theme("dark").unwrap(), Some(tauri::Theme::Dark));
+        assert!(parse_theme("sepia").is_err());
+    }
+    #[test]
     fn permission_targets_skip_links_and_unrelated_files() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config"), "").unwrap();
@@ -298,4 +338,56 @@ pub fn get_workspace() -> Result<WorkspaceInfo> {
         ssh_dir: get_ssh_dir()?.to_string_lossy().into(),
         isolated: crate::utils::ssh_dir::workspace_root()?.is_some(),
     })
+}
+
+#[derive(serde::Serialize)]
+pub struct RuntimeInfo {
+    version: String,
+    executable: String,
+    architecture: String,
+    os: String,
+    isolated: bool,
+    ssh_dir: String,
+    ssh_program: String,
+    ssh_add_program: String,
+    agent_socket: Option<String>,
+    agent_source: Option<String>,
+    agent_error: Option<String>,
+}
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_runtime_info() -> Result<RuntimeInfo> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let agent = crate::utils::ssh_runtime::AgentContext::resolve();
+        let (agent_socket, agent_source, agent_error) = match agent {
+            Ok(agent) => (
+                Some(agent.socket.to_string_lossy().into_owned()),
+                Some(agent.source.clone()),
+                agent.fingerprints().err().map(|e| e.to_string()),
+            ),
+            Err(e) => (
+                std::env::var("SSH_AUTH_SOCK").ok(),
+                None,
+                Some(e.to_string()),
+            ),
+        };
+        Ok(RuntimeInfo {
+            version: env!("CARGO_PKG_VERSION").into(),
+            executable: std::env::current_exe()?.to_string_lossy().into(),
+            architecture: std::env::consts::ARCH.into(),
+            os: std::env::consts::OS.into(),
+            isolated: crate::utils::ssh_dir::workspace_root()?.is_some(),
+            ssh_dir: get_ssh_dir()?.to_string_lossy().into(),
+            ssh_program: crate::utils::ssh_runtime::program("ssh")?
+                .to_string_lossy()
+                .into(),
+            ssh_add_program: crate::utils::ssh_runtime::program("ssh-add")?
+                .to_string_lossy()
+                .into(),
+            agent_socket,
+            agent_source,
+            agent_error,
+        })
+    })
+    .await
+    .map_err(|e| crate::error::AppError::Process(e.to_string()))?
 }

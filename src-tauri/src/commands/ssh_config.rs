@@ -313,8 +313,12 @@ fn edit_host_at(
             }
         }
         let mut written = std::collections::HashSet::new();
+        // New directives go after the last existing one, not below trailing blank lines
+        // and comments that usually introduce the next host.
+        let mut insert_at = result.len();
         for line in &lines[range.clone()] {
             let key = directive(line).0.to_lowercase();
+            let is_directive = !key.is_empty();
             if let Some(replacement) = changed.get(&key) {
                 if written.insert(key) {
                     let comment = split_comment(line).1;
@@ -337,14 +341,22 @@ fn edit_host_at(
             } else {
                 result.push_str(line);
             }
-        }
-        for (key, replacement) in changed {
-            if !written.contains(&key) {
-                if !result.ends_with('\n') {
-                    result.push('\n');
-                }
-                result.push_str(&replacement.concat());
+            if is_directive {
+                insert_at = result.len();
             }
+        }
+        let added: String = changed
+            .iter()
+            .filter(|(key, _)| !written.contains(*key))
+            .map(|(_, replacement)| replacement.concat())
+            .collect();
+        if !added.is_empty() {
+            let trailing = result.split_off(insert_at);
+            if !result.ends_with('\n') {
+                result.push('\n');
+            }
+            result.push_str(&added);
+            result.push_str(&trailing);
         }
     } else {
         // Keep comments and blank lines even when the host itself is removed.
@@ -770,6 +782,21 @@ mod regression_tests {
         host.hostname = Some("new".into());
         let result = edit_host(source, "one", Some(&host)).unwrap();
         assert_eq!(result, source.replace("  HostName old", "    HostName new"));
+    }
+    #[test]
+    fn added_directives_stay_above_the_next_host_comment() {
+        let source = "Host one\n  HostName a\n\n# Second server\nHost two\n  HostName b";
+        let mut host = parse_ssh_config(source).remove(0);
+        host.user = Some("alice".into());
+        assert_eq!(
+            edit_host(source, "one", Some(&host)).unwrap(),
+            "Host one\n  HostName a\n    User alice\n\n# Second server\nHost two\n  HostName b"
+        );
+        let mut host = parse_ssh_config(source).remove(1);
+        host.port = Some(2222);
+        assert!(edit_host(source, "two", Some(&host))
+            .unwrap()
+            .ends_with("  HostName b\n    Port 2222\n"));
     }
     #[test]
     fn unchanged_edit_is_lossless() {

@@ -2,7 +2,6 @@ use crate::error::{AppError, Result};
 use crate::types::KnownHostEntry;
 use crate::utils::permissions::atomic_write;
 use crate::utils::ssh_dir::get_known_hosts_path;
-use std::process::Command;
 
 fn parse_known_hosts(content: &str) -> Vec<KnownHostEntry> {
     let mut entries = Vec::new();
@@ -151,10 +150,17 @@ fn verify_known_host_blocking(
     stored_key_data: String,
 ) -> Result<bool> {
     let (host, port) = scan_target(&hostname)?;
-    let output = Command::new("ssh-keyscan")
-        .args(["-T", "5", "-p", &port.to_string(), &host])
-        .output()
-        .map_err(|e| AppError::Process(format!("ssh-keyscan failed: {}", e)))?;
+    let output = crate::utils::process::output(
+        crate::utils::ssh_runtime::command("ssh-keyscan")?.args([
+            "-T",
+            "5",
+            "-p",
+            &port.to_string(),
+            &host,
+        ]),
+        std::time::Duration::from_secs(30),
+    )
+    .map_err(|e| AppError::Process(format!("ssh-keyscan failed: {}", e)))?;
 
     if output.stdout.is_empty() {
         return Err(AppError::Process(
@@ -162,8 +168,17 @@ fn verify_known_host_blocking(
         ));
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for line in stdout.lines() {
+    compare_scan(
+        &String::from_utf8_lossy(&output.stdout),
+        &key_type,
+        &stored_key_data,
+    )
+}
+
+/// A key type the server did not offer is not evidence of a changed identity.
+fn compare_scan(scan: &str, key_type: &str, stored_key_data: &str) -> Result<bool> {
+    let mut offered = Vec::new();
+    for line in scan.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with('#') || trimmed.is_empty() {
             continue;
@@ -175,9 +190,16 @@ fn verify_known_host_blocking(
         if parts[1] == key_type {
             return Ok(parts[2].trim() == stored_key_data.trim());
         }
+        offered.push(parts[1]);
     }
-
-    Ok(false)
+    Err(AppError::Process(format!(
+        "The server did not offer a {key_type} key, so this entry cannot be compared. Offered: {}",
+        if offered.is_empty() {
+            "none".into()
+        } else {
+            offered.join(", ")
+        }
+    )))
 }
 
 #[cfg(test)]
@@ -238,6 +260,15 @@ mod regression_tests {
         assert_eq!(entries[0].marker.as_deref(), Some("@cert-authority"));
         assert_eq!(entries[0].hostname, "*.example.com");
         assert_eq!(entries[0].key_data, "AAAA");
+    }
+    #[test]
+    fn missing_key_type_is_not_reported_as_a_mismatch() {
+        let scan = "# banner\nexample.com ssh-ed25519 AAAA\n";
+        assert!(compare_scan(scan, "ssh-ed25519", "AAAA").unwrap());
+        assert!(!compare_scan(scan, "ssh-ed25519", "BBBB").unwrap());
+        let error = compare_scan(scan, "ssh-rsa", "CCCC").unwrap_err();
+        assert!(error.to_string().contains("did not offer a ssh-rsa key"));
+        assert!(error.to_string().contains("ssh-ed25519"));
     }
     #[test]
     fn scans_nonstandard_ports_ipv6_and_lists() {
