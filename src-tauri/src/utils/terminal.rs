@@ -176,6 +176,9 @@ pub fn build_launch_args(terminal_name: &str, ssh_command: &str) -> (String, Vec
             "kitty" => (
                 "/Applications/kitty.app/Contents/MacOS/kitty".to_string(),
                 vec![
+                    // kitty otherwise keeps running without windows after every operation.
+                    "-o".to_string(),
+                    "macos_quit_when_last_window_closed=yes".to_string(),
                     "/bin/sh".to_string(),
                     "-c".to_string(),
                     pause_on_failure(ssh_command),
@@ -293,8 +296,9 @@ mod tests {
         fn kitty_uses_sh_dash_c() {
             let (program, args) = build_launch_args("kitty", "ssh myserver");
             assert!(program.ends_with("/kitty"));
-            assert_eq!(args[..2], ["/bin/sh", "-c"]);
-            assert!(args[2].starts_with("ssh myserver\n"));
+            assert_eq!(args[..2], ["-o", "macos_quit_when_last_window_closed=yes"]);
+            assert_eq!(args[2..4], ["/bin/sh", "-c"]);
+            assert!(args[4].starts_with("ssh myserver\n"));
         }
 
         #[test]

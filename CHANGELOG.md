@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Close kitty when its operation finishes. Previously every operation left an idle kitty process running.
+
 ## 0.3.3
 
 - Published as a pre-release: some native acceptance checks are still open. See the [acceptance report](docs/releases/0.3.3-verification.md).
